@@ -1,6 +1,5 @@
 package com.example.tibiagear.ui.search
 
-import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,12 +14,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -44,7 +37,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,9 +47,6 @@ import com.example.tibiagear.ui.common.LoadingBox
 import com.example.tibiagear.ui.common.MessageBox
 import com.example.tibiagear.domain.ItemCategory
 import com.example.tibiagear.domain.CatalogItem
-import com.example.tibiagear.ui.explore.ExploreContent
-import com.example.tibiagear.ui.explore.ExploreUiState
-import com.example.tibiagear.ui.legacy.XmlItemsActivity
 
 @Composable
 fun SearchRoute(
@@ -65,18 +54,18 @@ fun SearchRoute(
     onOpenSaved: () -> Unit,
     viewModel: SearchViewModel = viewModel(factory = SearchViewModel.Factory),
 ) {
-    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val content by viewModel.content.collectAsStateWithLifecycle()
     val query by viewModel.query.collectAsStateWithLifecycle()
-    val context = LocalContext.current
-    val exploreViewModel: com.example.tibiagear.ui.explore.ExploreViewModel = viewModel(factory = com.example.tibiagear.ui.explore.ExploreViewModel.Factory)
-    val exploreState by exploreViewModel.uiState.collectAsStateWithLifecycle()
-    val category by exploreViewModel.category.collectAsStateWithLifecycle()
+    val category by viewModel.category.collectAsStateWithLifecycle()
     SearchScreen(
-        query, state, exploreState, category,
-        viewModel::onQueryChange, viewModel::retry, exploreViewModel::onCategory,
-        exploreViewModel::retry,
-        onOpenItem, onOpenSaved,
-        onOpenXmlDemo = { context.startActivity(Intent(context, XmlItemsActivity::class.java)) },
+        query = query,
+        content = content,
+        category = category,
+        onQueryChange = viewModel::onQueryChange,
+        onCategory = viewModel::onCategory,
+        onRetry = viewModel::retry,
+        onOpenItem = onOpenItem,
+        onOpenSaved = onOpenSaved,
     )
 }
 
@@ -84,38 +73,22 @@ fun SearchRoute(
 @Composable
 fun SearchScreen(
     query: String,
-    state: SearchUiState,
-    exploreState: ExploreUiState,
+    content: CatalogContent,
     category: ItemCategory?,
     onQueryChange: (String) -> Unit,
     onRetry: () -> Unit,
     onCategory: (ItemCategory?) -> Unit,
-    onExploreRetry: () -> Unit,
     onOpenItem: (String) -> Unit,
     onOpenSaved: () -> Unit,
-    onOpenXmlDemo: () -> Unit,
 ) {
     val focusManager = LocalFocusManager.current
+    val queryLength = query.trim().length
+    val hasShortQuery = queryLength in 1 until SearchViewModel.MIN_QUERY
+    val isSearching = queryLength >= SearchViewModel.MIN_QUERY
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Tibia Gear") },
-                actions = {
-                    // Acesso discreto às telas Android Views/XML da etapa parcial (dados simulados).
-                    var menuOpen by remember { mutableStateOf(false) }
-                    IconButton(onClick = { menuOpen = true }) {
-                        Icon(Icons.Default.MoreVert, contentDescription = "Mais opções")
-                    }
-                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        DropdownMenuItem(
-                            text = { Text("Demonstração em Views/XML") },
-                            onClick = {
-                                menuOpen = false
-                                onOpenXmlDemo()
-                            },
-                        )
-                    }
-                },
             )
         },
         bottomBar = {
@@ -156,8 +129,8 @@ fun SearchScreen(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                     placeholder = { Text("Buscar equipamento") },
                     singleLine = true,
-                    isError = state.queryError != null,
-                    supportingText = { state.queryError?.let { Text(it) } },
+                    isError = hasShortQuery,
+                    supportingText = { if (hasShortQuery) Text("Digite ao menos 2 caracteres") },
                     shape = RoundedCornerShape(18.dp),
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     trailingIcon = {
@@ -174,50 +147,36 @@ fun SearchScreen(
                     tabs.forEach { c -> Tab(selected = c == category, onClick = { onCategory(c) }, text = { Text(c?.label ?: "Todos") }) }
                 }
             }
-            val searchContent = state.content
-            if (query.trim().length >= SearchViewModel.MIN_QUERY) {
-                when (searchContent) {
-                    SearchContent.Loading -> item { LoadingBox(Modifier.fillMaxWidth().heightIn(min = 100.dp)) }
-                    SearchContent.Idle -> Unit
-                    SearchContent.Empty -> item { Text("Nenhum item encontrado. Confira a grafia em inglês.", Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyMedium) }
-                    is SearchContent.Error -> item { MessageBox("Falha na busca", searchContent.message, "Tentar novamente", onRetry, Modifier.heightIn(min = 150.dp)) }
-                    is SearchContent.Results -> {
-                        val activeFilters = category != null
-                        val catalogNames = (exploreState.content as? ExploreContent.Content)
-                            ?.items?.mapTo(hashSetOf()) { it.name }
-                        val matchingNames = if (!activeFilters) searchContent.names
-                        else catalogNames?.let { allowed -> searchContent.names.filter { it in allowed } }.orEmpty()
-                        item { Text("Resultados da busca", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 16.dp).semantics { heading() }) }
-                        if (activeFilters && catalogNames == null) {
-                            item { LoadingBox(Modifier.fillMaxWidth().heightIn(min = 120.dp)) }
-                        } else if (matchingNames.isEmpty()) {
-                            item { Text("Nenhum resultado corresponde aos filtros selecionados.", Modifier.padding(horizontal = 16.dp, vertical = 12.dp), style = MaterialTheme.typography.bodyMedium) }
-                        }
-                        items(matchingNames, key = { "search-$it" }) { name ->
-                            ListItem(
-                                headlineContent = { Text(name) },
-                                leadingContent = { ItemImage(name) },
-                                modifier = Modifier.clickable { onOpenItem(name) },
-                            )
-                            HorizontalDivider()
-                        }
-                    }
+            when (content) {
+                CatalogContent.Loading -> item {
+                    LoadingBox(Modifier.fillMaxWidth().heightIn(min = 180.dp))
                 }
-            } else {
-                when (val content = exploreState.content) {
-                    ExploreContent.Loading -> item { LoadingBox(Modifier.fillMaxWidth().heightIn(min = 180.dp)) }
-                    ExploreContent.Empty -> item {
+                CatalogContent.Empty -> item {
+                    Text(
+                        if (isSearching) "Nenhum item encontrado. Confira a grafia em inglês ou mude de categoria."
+                        else "Nenhum equipamento encontrado nesta categoria.",
+                        Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                is CatalogContent.Error -> item {
+                    MessageBox(
+                        "Catálogo indisponível",
+                        content.message,
+                        "Tentar novamente",
+                        onRetry,
+                        Modifier.heightIn(min = 180.dp),
+                    )
+                }
+                is CatalogContent.Items -> {
+                    item {
                         Text(
-                            "Nenhum equipamento encontrado nesta categoria.",
-                            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                            style = MaterialTheme.typography.bodyMedium,
+                            if (isSearching) "Resultados da busca" else "${content.items.size} itens",
+                            style = MaterialTheme.typography.labelLarge,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                         )
                     }
-                    is ExploreContent.Error -> item { MessageBox("Catálogo indisponível", content.message, "Tentar novamente", onExploreRetry, Modifier.heightIn(min = 180.dp)) }
-                    is ExploreContent.Content -> {
-                        item { Text("${content.items.size} itens", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
-                        items(content.items, key = { "catalog-${it.name}" }) { item -> CatalogRow(item, onOpenItem) }
-                    }
+                    items(content.items, key = { it.name }) { CatalogRow(it, onOpenItem) }
                 }
             }
         }

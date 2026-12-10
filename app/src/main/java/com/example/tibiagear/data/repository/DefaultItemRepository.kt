@@ -59,18 +59,6 @@ class DefaultItemRepository(
         }
     }
 
-    override suspend fun searchNames(query: String): List<String> {
-        val safe = query.filter { it.isLetterOrDigit() || it in " '-:." }.trim()
-        if (safe.length < 2) return emptyList()
-        // Itens que começam com o texto digitado aparecem primeiro.
-        return catalog.value.asSequence()
-            .map { it.name }
-            .filter { it.contains(safe, ignoreCase = true) }
-            .sortedWith(compareByDescending<String> { it.startsWith(safe, ignoreCase = true) }.thenBy { it })
-            .take(100)
-            .toList()
-    }
-
     override suspend fun getItem(name: String): Result<Item> {
         val cached = details.value[name]
         return try {

@@ -13,3 +13,5 @@
 *.keystore
 .kotlin/
 build/
+secrets.properties
+.env.*

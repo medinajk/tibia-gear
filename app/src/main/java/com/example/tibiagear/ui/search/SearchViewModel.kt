@@ -7,90 +7,95 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.tibiagear.appContainer
 import com.example.tibiagear.data.repository.ItemRepository
 import com.example.tibiagear.data.repository.userMessage
+import com.example.tibiagear.domain.CatalogItem
+import com.example.tibiagear.domain.ItemCategory
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-sealed interface SearchContent {
-    data object Loading : SearchContent
-    data object Idle : SearchContent
-    data object Empty : SearchContent
-    data class Results(val names: List<String>) : SearchContent
-    data class Error(val message: String) : SearchContent
+sealed interface CatalogContent {
+    data object Loading : CatalogContent
+    data object Empty : CatalogContent
+    data class Items(val items: List<CatalogItem>) : CatalogContent
+    data class Error(val message: String) : CatalogContent
 }
 
-data class SearchUiState(
-    val queryError: String? = null,
-    val content: SearchContent = SearchContent.Loading,
-)
-
-private sealed interface SyncStatus {
-    data object Running : SyncStatus
-    data object Done : SyncStatus
-    data class Failed(val message: String) : SyncStatus
+private sealed interface CatalogSync {
+    data object Loading : CatalogSync
+    data object Ready : CatalogSync
+    data class Error(val message: String) : CatalogSync
 }
 
-class SearchViewModel(private val repo: ItemRepository) : ViewModel() {
+class SearchViewModel(private val repository: ItemRepository) : ViewModel() {
+    private val searchQuery = MutableStateFlow("")
+    private val selectedCategory = MutableStateFlow<ItemCategory?>(null)
+    private val sync = MutableStateFlow<CatalogSync>(CatalogSync.Loading)
+    private var loadJob: Job? = null
 
-    private val _query = MutableStateFlow("")
-    val query: StateFlow<String> = _query.asStateFlow()
-
-    private val sync = MutableStateFlow<SyncStatus>(SyncStatus.Running)
+    val query = searchQuery.asStateFlow()
+    val category = selectedCategory.asStateFlow()
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    val uiState: StateFlow<SearchUiState> = combine(_query, sync) { q, s -> q.trim() to s }
-        .flatMapLatest { (q, s) -> stateFor(q, s) } // flatMapLatest cancela a busca anterior
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SearchUiState())
+    val content = combine(searchQuery, selectedCategory, sync, ::Triple)
+        .flatMapLatest { (query, category, status) ->
+            flow {
+                when (status) {
+                    CatalogSync.Loading -> emit(CatalogContent.Loading)
+                    is CatalogSync.Error -> emit(CatalogContent.Error(status.message))
+                    CatalogSync.Ready -> {
+                        val term = query.trim().takeIf { it.length >= MIN_QUERY }
+                        if (term != null) {
+                            emit(CatalogContent.Loading)
+                            delay(300)
+                        }
+                        repository.observeCatalog(category).collect { catalog ->
+                            val items = if (term == null) catalog else catalog.asSequence()
+                                .filter { it.name.contains(term, ignoreCase = true) }
+                                .sortedByDescending { it.name.startsWith(term, ignoreCase = true) }
+                                .take(100)
+                                .toList()
+                            emit(if (items.isEmpty()) CatalogContent.Empty else CatalogContent.Items(items))
+                        }
+                    }
+                }
+            }.catch { emit(CatalogContent.Error(it.userMessage())) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CatalogContent.Loading)
 
     init {
-        syncNames()
+        retry()
     }
 
-    fun onQueryChange(value: String) {
-        _query.value = value.take(MAX_QUERY)
+    fun onQueryChange(query: String) {
+        searchQuery.value = query.take(60)
     }
 
-    fun retry() = syncNames()
+    fun onCategory(category: ItemCategory?) {
+        selectedCategory.value = category
+    }
 
-    private fun syncNames() {
-        viewModelScope.launch {
-            sync.value = SyncStatus.Running
-            sync.value = repo.syncNamesIfEmpty().fold(
-                onSuccess = { SyncStatus.Done },
-                onFailure = { SyncStatus.Failed(it.userMessage()) },
+    fun retry() {
+        if (loadJob?.isActive == true) return
+        loadJob = viewModelScope.launch {
+            sync.value = CatalogSync.Loading
+            sync.value = repository.syncNamesIfEmpty().fold(
+                onSuccess = { CatalogSync.Ready },
+                onFailure = { CatalogSync.Error(it.userMessage()) },
             )
-        }
-    }
-
-    private fun stateFor(q: String, s: SyncStatus): Flow<SearchUiState> = flow {
-        val error = if (q.isNotEmpty() && q.length < MIN_QUERY) "Digite ao menos $MIN_QUERY letras" else null
-        when (s) {
-            SyncStatus.Running -> emit(SearchUiState(error, SearchContent.Loading))
-            is SyncStatus.Failed -> emit(SearchUiState(error, SearchContent.Error(s.message)))
-            SyncStatus.Done ->
-                if (q.length < MIN_QUERY) {
-                    emit(SearchUiState(error, SearchContent.Idle))
-                } else {
-                    delay(DEBOUNCE_MS)
-                    val names = repo.searchNames(q)
-                    emit(SearchUiState(null, if (names.isEmpty()) SearchContent.Empty else SearchContent.Results(names)))
-                }
         }
     }
 
     companion object {
         const val MIN_QUERY = 2
-        private const val MAX_QUERY = 60
-        private const val DEBOUNCE_MS = 300L
 
         val Factory = viewModelFactory {
             initializer { SearchViewModel(appContainer().repository) }

@@ -7,13 +7,15 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.tibiagear.appContainer
 import com.example.tibiagear.data.repository.ItemRepository
 import com.example.tibiagear.domain.Item
+import java.io.IOException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 sealed interface SavedUiState {
@@ -29,6 +31,10 @@ class SavedViewModel(private val repo: ItemRepository, preselected: String?) : V
 
     // Mantém a ordem de seleção; no máximo 2 itens (o mais antigo sai quando entra um terceiro).
     private val selected = MutableStateFlow(listOfNotNull(preselected))
+    private val _removeErrors = MutableStateFlow<String?>(null)
+    val removeError = _removeErrors.asStateFlow()
+    private val _removing = MutableStateFlow<Set<String>>(emptySet())
+    val removing = _removing.asStateFlow()
 
     val uiState: StateFlow<SavedUiState> = combine(repo.observeSaved(), selected) { items, sel ->
         val valid = sel.filter { name -> items.any { it.name == name } }
@@ -46,8 +52,22 @@ class SavedViewModel(private val repo: ItemRepository, preselected: String?) : V
     }
 
     fun remove(name: String) {
-        selected.value = selected.value - name
-        viewModelScope.launch { repo.setSaved(name, false) }
+        if (name in _removing.value) return
+        _removing.update { it + name }
+        viewModelScope.launch {
+            try {
+                repo.setSaved(name, false)
+                selected.update { it - name }
+            } catch (_: IOException) {
+                _removeErrors.value = "Não foi possível remover o item salvo."
+            } finally {
+                _removing.update { it - name }
+            }
+        }
+    }
+
+    fun dismissRemoveError() {
+        _removeErrors.value = null
     }
 
     companion object {

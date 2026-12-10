@@ -15,7 +15,6 @@ interface ItemRepository {
 
     /** Garante a lista de nomes local; só falha se não houver nada em cache e a rede falhar. */
     suspend fun syncNamesIfEmpty(): Result<Unit>
-    suspend fun searchNames(query: String): List<String>
 
     /** Busca os detalhes na API e usa a cópia local quando estiver sem conexão. */
     suspend fun getItem(name: String): Result<Item>

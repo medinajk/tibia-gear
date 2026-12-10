@@ -23,9 +23,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,9 +50,20 @@ fun DetailRoute(
     viewModel: DetailViewModel = viewModel(factory = DetailViewModel.factory(name)),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val saving by viewModel.saving.collectAsStateWithLifecycle()
+    val saveError by viewModel.saveError.collectAsStateWithLifecycle()
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(saveError) {
+        saveError?.let {
+            snackbar.showSnackbar(it)
+            viewModel.dismissSaveError()
+        }
+    }
     DetailScreen(
         name = name,
         state = state,
+        saving = saving,
+        snackbar = snackbar,
         onBack = onBack,
         onRetry = viewModel::load,
         onToggleSaved = viewModel::toggleSaved,
@@ -61,12 +76,15 @@ fun DetailRoute(
 fun DetailScreen(
     name: String,
     state: DetailUiState,
+    saving: Boolean,
+    snackbar: SnackbarHostState,
     onBack: () -> Unit,
     onRetry: () -> Unit,
     onToggleSaved: (Boolean) -> Unit,
     onCompare: () -> Unit,
 ) {
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
                 title = { Text(name, maxLines = 1) },
@@ -87,14 +105,14 @@ fun DetailScreen(
                     actionLabel = "Tentar novamente",
                     onAction = onRetry,
                 )
-                is DetailUiState.Content -> DetailContent(state.item, onToggleSaved, onCompare)
+                is DetailUiState.Content -> DetailContent(state.item, saving, onToggleSaved, onCompare)
             }
         }
     }
 }
 
 @Composable
-private fun DetailContent(item: Item, onToggleSaved: (Boolean) -> Unit, onCompare: () -> Unit) {
+private fun DetailContent(item: Item, saving: Boolean, onToggleSaved: (Boolean) -> Unit, onCompare: () -> Unit) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -130,14 +148,22 @@ private fun DetailContent(item: Item, onToggleSaved: (Boolean) -> Unit, onCompar
 
         Button(
             onClick = { onToggleSaved(item.saved) },
+            enabled = !saving,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) {
             Icon(if (item.saved) Icons.Default.Favorite else Icons.Default.FavoriteBorder, contentDescription = null)
             Spacer(Modifier.width(8.dp))
-            Text(if (item.saved) "Remover dos salvos" else "Salvar para comparar")
+            Text(
+                when {
+                    saving -> "Atualizando salvos…"
+                    item.saved -> "Remover dos salvos"
+                    else -> "Salvar para comparar"
+                },
+            )
         }
         OutlinedButton(
             onClick = onCompare,
+            enabled = !saving,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) { Text("Comparar com outro item salvo") }
     }

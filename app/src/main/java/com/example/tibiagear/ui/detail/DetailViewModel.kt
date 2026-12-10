@@ -8,9 +8,11 @@ import com.example.tibiagear.appContainer
 import com.example.tibiagear.data.repository.ItemRepository
 import com.example.tibiagear.data.repository.userMessage
 import com.example.tibiagear.domain.Item
+import java.io.IOException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -25,7 +27,10 @@ class DetailViewModel(private val repo: ItemRepository, private val name: String
 
     private val failure = MutableStateFlow<String?>(null)
 
-    // Item observado do Room (fonte única da verdade) + eventual erro de carregamento.
+    private val _saving = MutableStateFlow(false)
+    val saving = _saving.asStateFlow()
+    private val _saveError = MutableStateFlow<String?>(null)
+    val saveError = _saveError.asStateFlow()
     val uiState: StateFlow<DetailUiState> = combine(repo.observeItem(name), failure) { item, error ->
         when {
             item != null -> DetailUiState.Content(item)
@@ -43,18 +48,28 @@ class DetailViewModel(private val repo: ItemRepository, private val name: String
         }
     }
 
-    fun toggleSaved(current: Boolean) {
-        viewModelScope.launch { repo.setSaved(name, !current) }
+    fun dismissSaveError() {
+        _saveError.value = null
     }
 
-    /** Garante que o item esteja salvo e só então navega para a seleção de comparação. */
-    fun saveAndCompare(onReady: () -> Unit) {
+    fun toggleSaved(current: Boolean) = updateSaved(!current)
+
+    fun saveAndCompare(onReady: () -> Unit) = updateSaved(true, onReady)
+
+    private fun updateSaved(saved: Boolean, onReady: () -> Unit = {}) {
+        if (_saving.value) return
+        _saving.value = true
         viewModelScope.launch {
-            repo.setSaved(name, true)
-            onReady()
+            try {
+                repo.setSaved(name, saved)
+                onReady()
+            } catch (_: IOException) {
+                _saveError.value = "Não foi possível atualizar os itens salvos."
+            } finally {
+                _saving.value = false
+            }
         }
     }
-
     companion object {
         fun factory(name: String) = viewModelFactory {
             initializer { DetailViewModel(appContainer().repository, name) }
